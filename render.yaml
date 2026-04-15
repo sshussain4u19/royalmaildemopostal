@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: royalmail-demo
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: AVALARA_CLIENT_ID
+        sync: false
+      - key: AVALARA_CLIENT_SECRET
+        sync: false
+      - key: QUOTE_USER_ID
+        sync: false
+      - key: QUOTE_PASSWORD
+        sync: false
