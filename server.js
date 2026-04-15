@@ -128,6 +128,8 @@ app.post('/api/quote', async (req, res) => {
       `${process.env.QUOTE_USER_ID}:${process.env.QUOTE_PASSWORD}`
     ).toString('base64');
 
+    console.log('[Quote proxy] → request body:', JSON.stringify(req.body).substring(0, 500));
+
     const resp = await fetch(`${upstream.base}${upstream.path}`, {
       method: 'POST',
       headers: {
@@ -139,6 +141,7 @@ app.post('/api/quote', async (req, res) => {
     });
 
     const data = await resp.text();
+    console.log('[Quote proxy] ← status:', resp.status, 'body:', data.substring(0, 500));
     res.status(resp.status).set('Content-Type', resp.headers.get('content-type') || 'application/json').send(data);
   } catch (err) {
     console.error('Quote proxy error:', err);

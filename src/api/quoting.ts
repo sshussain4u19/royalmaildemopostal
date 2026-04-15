@@ -124,13 +124,13 @@ export async function getDutyQuote(params: QuotingParams): Promise<DutyQuote> {
     companyId: COMPANY_ID,
     currency,
     shipFrom: {
-      country: 'UK',
+      country: 'GB',
     },
     shipTo: {
       country: params.destinationCountry,
       region: params.destinationRegion || DEFAULT_REGIONS[params.destinationCountry] || 'XX',
     },
-    shipmentType: 'postal',
+    "shipmentType": "postal",
     lines: [
       {
         lineNumber: 1,
