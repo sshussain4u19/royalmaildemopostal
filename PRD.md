@@ -474,13 +474,21 @@ Persistent right column (300px, hidden on mobile) showing:
 
 ## 7. API Integration
 
-### 7.1 OAuth Token (`src/api/auth.ts`)
+### 7.1 Authentication Overview
 
+Three separate credential sets are used:
+
+| API | Auth Type | Env Vars |
+|-----|-----------|----------|
+| AutoHS + SelfServe + Import Schedule | OAuth Bearer token | `AVALARA_CLIENT_ID`, `AVALARA_CLIENT_SECRET` |
+| Address Validation | HTTP Basic | `ADDRESS_ACCOUNT_ID`, `ADDRESS_LICENSE_KEY` |
+| Cross-Border Quoting | HTTP Basic | `QUOTE_USER_ID`, `QUOTE_PASSWORD` |
+
+**OAuth Token** (`getAccessToken` in `src/api/auth.ts`) — used by AutoHS, SelfServe, Import Schedule:
 - **Endpoint**: `POST https://ai-sbx.avlr.sh/connect/token` (proxied as `/api/token`)
-- **Body**: `grant_type=client_credentials&client_id=2007330475&client_secret=F8C3B370747E5702&scope=avatax_api`
+- **Body**: `grant_type=client_credentials&client_id=<AVALARA_CLIENT_ID>&client_secret=<AVALARA_CLIENT_SECRET>&scope=avatax_api`
 - **Content-Type**: `application/x-www-form-urlencoded`
 - Token is cached in memory until 60 seconds before expiry
-- Used by: AutoHS, SelfServe Classification, and Import Schedule APIs
 
 ### 7.2 AutoHS Classification (`src/api/autoHS.ts`)
 
@@ -580,14 +588,36 @@ Persistent right column (300px, hidden on mobile) showing:
 4. Flatten to leaf nodes via `collectLeaves`
 5. Return array of `ScheduleNode` objects for display
 
-### 7.5 Cross-Border Quoting API (`src/api/quoting.ts`)
+### 7.5 Address Validation (`src/api/addressValidation.ts`)
+
+- **Endpoint**: `POST https://sandbox-rest.avatax.com/api/v2/addresses/resolve` (proxied as `/api/address/resolve`)
+- **Auth**: HTTP Basic (`ADDRESS_ACCOUNT_ID` : `ADDRESS_LICENSE_KEY`) — injected server-side
+- **Request body**:
+```json
+{
+  "line1": "1000 Main Street",
+  "line2": "Suite 200",
+  "city": "Los Angeles",
+  "region": "California",
+  "postalCode": "90001",
+  "country": "US"
+}
+```
+- **Response mapping** (`mapValidationResponse`):
+  - `validatedAddresses[0]` → normalized `ValidatedAddress` (line1, line2, line3, city, region, postalCode, country, lat/lng)
+  - `messages[]` → array of `{ summary, details, severity }` (Error / Warning / Info)
+  - `isValid = true` when no Error-severity messages and a validated address exists
+- On success, the destination address fields are auto-updated with the validated values
+- Triggered manually via "Validate Address" button in the address form
+
+### 7.6 Cross-Border Quoting API (`src/api/quoting.ts`)
 
 - **Endpoint**: `POST https://quoting-sbx.xbo.avalara.com/api/v2/companies/quotes/create` (proxied as `/api/quote`)
-- **Auth**: HTTP Basic (`calcquoteadmin.sbx` / `VhW75y1S&7IL%GLt%z(g74nHy@lxE$lN`)
+- **Auth**: HTTP Basic (`QUOTE_USER_ID` : `QUOTE_PASSWORD`) — injected server-side
 - **Company ID**: `2764893`
 - See Section 3f for full request/response details
 
-### 7.6 Vite Dev Proxy Configuration (`vite.config.ts`)
+### 7.7 Vite Dev Proxy Configuration (`vite.config.ts`)
 
 ```typescript
 server: {
@@ -708,6 +738,7 @@ src/
 │   ├── auth.ts                       # OAuth token management (cached)
 │   ├── autoHS.ts                     # Avalara AutoHS classification API
 │   ├── selfServe.ts                  # SelfServe classification + Import Schedule APIs
+│   ├── addressValidation.ts          # Avalara AvaTax Address Resolution API
 │   └── quoting.ts                    # Avalara Cross-Border Quoting API (real duty calc)
 ├── data/
 │   ├── countries.ts                  # Country list + customs categories

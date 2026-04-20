@@ -1,5 +1,5 @@
 import type { SelfServeResponse, SelfServeInteraction } from '../types';
-import { getAccessToken } from './auth';
+import { getAccessToken, clearTokenCache } from './auth';
 
 const AVALARA_VERSION = '1.0';
 const DEFAULT_ORIGIN = 'GB';
@@ -121,6 +121,60 @@ function normalizeSelfServeResponse(raw: any): SelfServeResponse {
 /**
  * Start a SelfServe classification session via the Avalara SBX API.
  */
+async function selfServeRequest(
+  headers: Record<string, string>,
+  payload: Record<string, unknown>,
+  label: string,
+): Promise<SelfServeResponse> {
+  let response = await fetch('/api/selfclassify', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+
+  if (response.status === 401) {
+    console.warn(`[${label}] HTTP 401 — refreshing token and retrying`);
+    clearTokenCache();
+    headers.Authorization = `Bearer ${await getAccessToken()}`;
+    response = await fetch('/api/selfclassify', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+  }
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`${label} failed (${response.status}): ${text}`);
+  }
+
+  const raw = await response.json();
+  console.debug(`[${label}] raw response:`, JSON.stringify(raw).substring(0, 500));
+  const data = normalizeSelfServeResponse(raw);
+
+  // The API returns 201 even on auth failures — the error is inside the body.
+  // Detect this, refresh token, and retry once.
+  if (data.systemError && data.errorDetail?.toLowerCase().includes('unauthorized')) {
+    console.warn(`[${label}] body-level auth error — refreshing token and retrying`);
+    clearTokenCache();
+    headers.Authorization = `Bearer ${await getAccessToken()}`;
+    const retry = await fetch('/api/selfclassify', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (!retry.ok) {
+      const text = await retry.text();
+      throw new Error(`${label} retry failed (${retry.status}): ${text}`);
+    }
+    const retryRaw = await retry.json();
+    console.debug(`[${label}] retry response:`, JSON.stringify(retryRaw).substring(0, 500));
+    return normalizeSelfServeResponse(retryRaw);
+  }
+
+  return data;
+}
+
 export async function startSelfServeClassification(
   description: string,
   destinationCountryCode: string,
@@ -136,21 +190,7 @@ export async function startSelfServeClassification(
   };
 
   console.debug('[SelfServe START] payload:', JSON.stringify(payload));
-
-  const response = await fetch('/api/selfclassify', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`SelfServe START failed (${response.status}): ${text}`);
-  }
-
-  const raw = await response.json();
-  console.debug('[SelfServe START] raw response:', JSON.stringify(raw).substring(0, 500));
-  return normalizeSelfServeResponse(raw);
+  return selfServeRequest(headers, payload, 'SelfServe START');
 }
 
 /**
@@ -173,21 +213,7 @@ export async function continueSelfServeClassification(
   };
 
   console.debug('[SelfServe CONTINUE] payload:', JSON.stringify(payload));
-
-  const response = await fetch('/api/selfclassify', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`SelfServe CONTINUE failed (${response.status}): ${text}`);
-  }
-
-  const raw = await response.json();
-  console.debug('[SelfServe CONTINUE] raw response:', JSON.stringify(raw).substring(0, 500));
-  return normalizeSelfServeResponse(raw);
+  return selfServeRequest(headers, payload, 'SelfServe CONTINUE');
 }
 
 import type { ScheduleNode } from '../types';
@@ -242,10 +268,17 @@ export async function getImportSchedule(
   console.debug('[ImportSchedule] fetching:', url);
 
   try {
-    const response = await fetch(url, {
+    let response = await fetch(url, {
       method: 'GET',
       headers,
     });
+
+    if (response.status === 401) {
+      console.warn('[ImportSchedule] 401 — refreshing token and retrying');
+      clearTokenCache();
+      headers.Authorization = `Bearer ${await getAccessToken()}`;
+      response = await fetch(url, { method: 'GET', headers });
+    }
 
     if (!response.ok) {
       console.warn('[ImportSchedule] request failed:', response.status);

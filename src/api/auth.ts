@@ -1,11 +1,8 @@
 let cachedToken: string | null = null;
 let tokenExpiry: number = 0;
+let tokenPromise: Promise<string> | null = null;
 
-export async function getAccessToken(): Promise<string> {
-  if (cachedToken && Date.now() < tokenExpiry) {
-    return cachedToken;
-  }
-
+async function fetchToken(): Promise<string> {
   const response = await fetch('/api/token', {
     method: 'POST',
     headers: {
@@ -25,6 +22,22 @@ export async function getAccessToken(): Promise<string> {
   const data = await response.json();
   cachedToken = data.access_token;
   tokenExpiry = Date.now() + (data.expires_in - 60) * 1000;
-
   return cachedToken!;
+}
+
+export async function getAccessToken(): Promise<string> {
+  if (cachedToken && Date.now() < tokenExpiry) {
+    return cachedToken;
+  }
+
+  if (!tokenPromise) {
+    tokenPromise = fetchToken().finally(() => { tokenPromise = null; });
+  }
+  return tokenPromise;
+}
+
+export function clearTokenCache(): void {
+  cachedToken = null;
+  tokenExpiry = 0;
+  tokenPromise = null;
 }

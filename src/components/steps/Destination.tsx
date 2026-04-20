@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { ChevronDown, Loader2, HelpCircle, CheckCircle2, AlertCircle, Calculator, ChevronRight, X, MessageSquare, ShieldAlert, TriangleAlert } from 'lucide-react';
+import { ChevronDown, Loader2, HelpCircle, CheckCircle2, AlertCircle, Calculator, ChevronRight, X, MessageSquare, ShieldAlert, TriangleAlert, ArrowRight } from 'lucide-react';
 import type {
   OrderState, CustomsCategory, CustomsItem, HSCodeResult,
   DutyQuote, SelfServeResponse, SelfServeInteraction, SelfServeAttr, DestinationAddress, ScheduleNode,
@@ -10,6 +10,7 @@ import { startSelfServeClassification, continueSelfServeClassification, getImpor
 import { getDutyQuote } from '../../api/quoting';
 import { checkItemAgainstRules, type ItemCheckResult } from '../../data/prohibitedItems';
 import { checkCountryRestrictions, type CountryWarning } from '../../data/countryRules';
+import { validateAddress, isAddressValidationSupported, type AddressValidationResult } from '../../api/addressValidation';
 
 const DEFAULT_ADDRESSES: Record<string, DestinationAddress> = {
   US: { recipientName: 'John Smith', companyName: '', addressLine1: '1000 Main Street', addressLine2: 'Suite 200', townCity: 'Los Angeles', county: 'California', postcode: '90001', country: 'USA - Mainland' },
@@ -67,6 +68,11 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const [itemWarnings, setItemWarnings] = useState<ItemCheckResult[]>([]);
   const [countryWarnings, setCountryWarnings] = useState<CountryWarning[]>([]);
+
+  // Address validation state
+  const [addrValidating, setAddrValidating] = useState(false);
+  const [addrValidation, setAddrValidation] = useState<AddressValidationResult | null>(null);
+  const [addrValidationError, setAddrValidationError] = useState<string | null>(null);
 
   const descriptionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const categoryDropdownRef = useRef<HTMLDivElement>(null);
@@ -492,10 +498,67 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
     }
   };
 
+  const lastValidatedAddrRef = useRef<string>('');
+
   const updateAddress = (field: string, value: string) => {
     onUpdate({
       address: { ...order.address, [field]: value },
     });
+  };
+
+  const destCountryForValidation = countries.find(c => c.name === order.destination);
+  const canValidateAddress = destCountryForValidation && isAddressValidationSupported(destCountryForValidation.code);
+
+  const getAddrFingerprint = useCallback(() => {
+    const a = order.address;
+    return `${a.addressLine1}|${a.addressLine2}|${a.townCity}|${a.county}|${a.postcode}|${destCountryForValidation?.code || ''}`;
+  }, [order.address, destCountryForValidation]);
+
+  // Fires when user leaves any address input field
+  const handleAddressBlur = useCallback(async () => {
+    if (!canValidateAddress || !destCountryForValidation) return;
+    const addr = order.address;
+    if (!addr.addressLine1 || !addr.townCity) return;
+
+    const fingerprint = getAddrFingerprint();
+    if (fingerprint === lastValidatedAddrRef.current) return;
+
+    lastValidatedAddrRef.current = fingerprint;
+    setAddrValidating(true);
+    setAddrValidation(null);
+    setAddrValidationError(null);
+
+    try {
+      const result = await validateAddress({
+        line1: addr.addressLine1,
+        line2: addr.addressLine2 || undefined,
+        city: addr.townCity,
+        region: addr.county,
+        country: destCountryForValidation.code,
+        postalCode: addr.postcode,
+      });
+      setAddrValidation(result);
+    } catch (err) {
+      setAddrValidationError(err instanceof Error ? err.message : 'Address validation failed');
+    } finally {
+      setAddrValidating(false);
+    }
+  }, [canValidateAddress, destCountryForValidation, order.address, getAddrFingerprint]);
+
+  const handleAcceptValidatedAddress = () => {
+    if (!addrValidation || addrValidation.validatedAddresses.length === 0) return;
+    const v = addrValidation.validatedAddresses[0];
+    const newAddr = {
+      ...order.address,
+      addressLine1: v.line1 || order.address.addressLine1,
+      addressLine2: v.line2 || order.address.addressLine2,
+      townCity: v.city || order.address.townCity,
+      county: v.region || order.address.county,
+      postcode: v.postalCode || order.address.postcode,
+    };
+    lastValidatedAddrRef.current = `${newAddr.addressLine1}|${newAddr.addressLine2}|${newAddr.townCity}|${newAddr.county}|${newAddr.postcode}|${destCountryForValidation?.code || ''}`;
+    onUpdate({ address: newAddr });
+    setAddrValidation(null);
   };
 
   const totalWeight = currentItem.quantity * currentItem.weightGrams;
@@ -561,6 +624,7 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
               type="text"
               value={order.address.addressLine1}
               onChange={(e) => updateAddress('addressLine1', e.target.value)}
+              onBlur={handleAddressBlur}
               className="w-full border border-rm-border rounded px-3 py-2.5 text-sm focus:outline-none focus:border-rm-dark"
             />
           </div>
@@ -570,6 +634,7 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
               type="text"
               value={order.address.addressLine2}
               onChange={(e) => updateAddress('addressLine2', e.target.value)}
+              onBlur={handleAddressBlur}
               className="w-full border border-rm-border rounded px-3 py-2.5 text-sm focus:outline-none focus:border-rm-dark"
             />
           </div>
@@ -590,6 +655,7 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
               type="text"
               value={order.address.townCity}
               onChange={(e) => updateAddress('townCity', e.target.value)}
+              onBlur={handleAddressBlur}
               className="w-full border border-rm-border rounded px-3 py-2.5 text-sm focus:outline-none focus:border-rm-dark"
             />
           </div>
@@ -599,6 +665,7 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
               type="text"
               value={order.address.county}
               onChange={(e) => updateAddress('county', e.target.value)}
+              onBlur={handleAddressBlur}
               className="w-full border border-rm-border rounded px-3 py-2.5 text-sm focus:outline-none focus:border-rm-dark"
             />
           </div>
@@ -611,6 +678,7 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
               type="text"
               value={order.address.postcode}
               onChange={(e) => updateAddress('postcode', e.target.value)}
+              onBlur={handleAddressBlur}
               className="w-full border border-rm-border rounded px-3 py-2.5 text-sm focus:outline-none focus:border-rm-dark"
             />
           </div>
@@ -625,11 +693,101 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
           </div>
         </div>
 
-        <div className="text-right">
+        <div className="text-right mb-4">
           <a href="#" className="text-rm-blue text-sm hover:underline">
             Change destination country?
           </a>
         </div>
+
+        {/* Address Validation — US & Canada only (auto-triggered) */}
+        {canValidateAddress && (
+          <div className="border-t border-rm-border pt-4">
+            {addrValidating && (
+              <div className="flex items-center gap-2 text-sm text-rm-gray">
+                <Loader2 size={14} className="animate-spin" />
+                <span>Validating address...</span>
+              </div>
+            )}
+
+            {addrValidationError && !addrValidating && (
+              <div className="flex items-center gap-2 text-sm text-rm-red">
+                <AlertCircle size={16} />
+                <span>{addrValidationError}</span>
+              </div>
+            )}
+
+            {addrValidation && !addrValidating && (
+              <>
+                {addrValidation.isValid && !addrValidation.hasChanges && (
+                  <div className="flex items-center gap-2 px-4 py-3 bg-green-50 border border-green-200 rounded-lg">
+                    <CheckCircle2 size={18} className="text-green-600 flex-shrink-0" />
+                    <div>
+                      <p className="text-sm font-semibold text-green-800">Address Verified</p>
+                      <p className="text-xs text-green-600">The address is valid and matches postal records.</p>
+                    </div>
+                  </div>
+                )}
+
+                {addrValidation.isValid && addrValidation.hasChanges && (
+                  <div className="border border-amber-200 rounded-lg overflow-hidden">
+                    <div className="flex items-center gap-2 px-4 py-2.5 bg-amber-50 border-b border-amber-200">
+                      <AlertCircle size={16} className="text-amber-600 flex-shrink-0" />
+                      <span className="text-sm font-semibold text-amber-800">Address Corrections Suggested</span>
+                    </div>
+                    <div className="px-4 py-3 bg-white space-y-1.5">
+                      {addrValidation.changes.map((change, i) => (
+                        <div key={i} className="flex items-center gap-2 text-sm">
+                          <ArrowRight size={12} className="text-amber-500 flex-shrink-0" />
+                          <span className="text-rm-dark">{change}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-3 px-4 py-3 bg-gray-50 border-t border-amber-200">
+                      <button
+                        type="button"
+                        onClick={handleAcceptValidatedAddress}
+                        className="inline-flex items-center gap-1.5 bg-rm-green text-white font-semibold px-4 py-1.5 rounded text-sm hover:bg-green-700 transition-colors"
+                      >
+                        <CheckCircle2 size={14} />
+                        Accept Corrections
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          lastValidatedAddrRef.current = `${order.address.addressLine1}|${order.address.addressLine2}|${order.address.townCity}|${order.address.county}|${order.address.postcode}|${destCountryForValidation?.code || ''}`;
+                          setAddrValidation(null);
+                        }}
+                        className="text-sm text-rm-gray hover:text-rm-dark transition-colors"
+                      >
+                        Keep Original
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {!addrValidation.isValid && (
+                  <div className="border border-red-200 rounded-lg overflow-hidden">
+                    <div className="flex items-center gap-2 px-4 py-2.5 bg-red-50 border-b border-red-200">
+                      <AlertCircle size={16} className="text-red-600 flex-shrink-0" />
+                      <span className="text-sm font-semibold text-red-800">Address Could Not Be Verified</span>
+                    </div>
+                    <div className="px-4 py-3 bg-white space-y-1.5">
+                      {addrValidation.messages.filter(m => m.severity === 'Error').map((m, i) => (
+                        <div key={i} className="flex items-start gap-2 text-sm">
+                          <span className="mt-1 w-2 h-2 rounded-full bg-red-500 flex-shrink-0" />
+                          <span className="text-red-700">{m.summary}{m.details ? ` — ${m.details}` : ''}</span>
+                        </div>
+                      ))}
+                      {addrValidation.messages.filter(m => m.severity === 'Error').length === 0 && (
+                        <p className="text-sm text-red-700">The address could not be matched to a valid postal address. Please check and correct the details above.</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Customs Declaration */}
@@ -1377,20 +1535,12 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
             <div className="mt-3 bg-green-50 border border-green-200 rounded-lg p-4">
               <div className="flex items-center gap-2 mb-2">
                 <CheckCircle2 size={16} className="text-green-600" />
-                <span className="font-bold text-sm text-green-800">Duty & Tax Estimate</span>
+                <span className="font-bold text-sm text-green-800">Duty Estimate</span>
               </div>
-              <div className="space-y-1 text-sm">
+              <div className="text-sm">
                 <div className="flex justify-between">
-                  <span className="text-rm-gray">Import Duty:</span>
-                  <span className="font-semibold">£{dutyResult.duty.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-rm-gray">Tax:</span>
-                  <span className="font-semibold">£{dutyResult.tax.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between border-t border-green-200 pt-1 mt-1">
-                  <span className="font-bold text-rm-dark">Total:</span>
-                  <span className="font-bold text-rm-dark">£{dutyResult.total.toFixed(2)}</span>
+                  <span className="font-bold text-rm-dark">Import Duty:</span>
+                  <span className="font-bold text-rm-dark">£{dutyResult.duty.toFixed(2)}</span>
                 </div>
               </div>
             </div>

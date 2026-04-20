@@ -1,5 +1,5 @@
 import type { HSCodeResult } from '../types';
-import { getAccessToken } from './auth';
+import { getAccessToken, clearTokenCache } from './auth';
 
 interface ClassifyRequestItem {
   product_title: string;
@@ -44,18 +44,30 @@ export async function lookupAutoHS(
     attributes: [{}],
   };
 
-  const response = await fetch(
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/json',
+  };
+
+  let response = await fetch(
     '/api/classify?depth=full&api_version=v1&prediction_mode=standard',
     {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-      },
+      headers,
       body: JSON.stringify([requestItem]),
     }
   );
+
+  if (response.status === 401) {
+    console.warn('[AutoHS] 401 — refreshing token and retrying');
+    clearTokenCache();
+    headers.Authorization = `Bearer ${await getAccessToken()}`;
+    response = await fetch(
+      '/api/classify?depth=full&api_version=v1&prediction_mode=standard',
+      { method: 'POST', headers, body: JSON.stringify([requestItem]) }
+    );
+  }
 
   if (!response.ok) {
     const text = await response.text();

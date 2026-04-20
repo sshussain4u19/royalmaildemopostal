@@ -39,6 +39,7 @@ app.post('/api/token', async (req, res) => {
     });
 
     const data = await resp.text();
+    console.log('[Token proxy] ← status:', resp.status);
     res.status(resp.status).set('Content-Type', resp.headers.get('content-type') || 'application/json').send(data);
   } catch (err) {
     console.error('Token proxy error:', err);
@@ -73,18 +74,22 @@ app.post('/api/classify', async (req, res) => {
 app.post('/api/selfclassify', async (req, res) => {
   try {
     const upstream = UPSTREAM.selfclassify;
+    const authHeader = req.headers.authorization || '';
+    console.log('[SelfClassify proxy] → state:', req.body?.state, 'auth:', authHeader.substring(0, 20) + '...');
+
     const resp = await fetch(`${upstream.base}${upstream.path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        Authorization: req.headers.authorization || '',
+        Authorization: authHeader,
         'avalara-version': req.headers['avalara-version'] || '1.0',
       },
       body: JSON.stringify(req.body),
     });
 
     const data = await resp.text();
+    console.log('[SelfClassify proxy] ← status:', resp.status, 'length:', data.length);
     res.status(resp.status).set('Content-Type', resp.headers.get('content-type') || 'application/json').send(data);
   } catch (err) {
     console.error('SelfClassify proxy error:', err);
@@ -128,8 +133,6 @@ app.post('/api/quote', async (req, res) => {
       `${process.env.QUOTE_USER_ID}:${process.env.QUOTE_PASSWORD}`
     ).toString('base64');
 
-    console.log('[Quote proxy] → request body:', JSON.stringify(req.body).substring(0, 500));
-
     const resp = await fetch(`${upstream.base}${upstream.path}`, {
       method: 'POST',
       headers: {
@@ -141,11 +144,35 @@ app.post('/api/quote', async (req, res) => {
     });
 
     const data = await resp.text();
-    console.log('[Quote proxy] ← status:', resp.status, 'body:', data.substring(0, 500));
     res.status(resp.status).set('Content-Type', resp.headers.get('content-type') || 'application/json').send(data);
   } catch (err) {
     console.error('Quote proxy error:', err);
     res.status(502).json({ error: 'Quoting request failed' });
+  }
+});
+
+// ── Address Validation (Avalara AvaTax) ──────────────────────────────
+app.post('/api/address/resolve', async (req, res) => {
+  try {
+    const credentials = Buffer.from(
+      `${process.env.AVATAX_USER_ID}:${process.env.AVATAX_PASSWORD}`
+    ).toString('base64');
+
+    const resp = await fetch('https://rest.avatax.com/api/v2/addresses/resolve', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Basic ${credentials}`,
+      },
+      body: JSON.stringify(req.body),
+    });
+
+    const data = await resp.text();
+    res.status(resp.status).set('Content-Type', resp.headers.get('content-type') || 'application/json').send(data);
+  } catch (err) {
+    console.error('Address validation proxy error:', err);
+    res.status(502).json({ error: 'Address validation request failed' });
   }
 });
 
