@@ -21,7 +21,8 @@ async function fetchToken(): Promise<string> {
 
   const data = await response.json();
   cachedToken = data.access_token;
-  tokenExpiry = Date.now() + (data.expires_in - 60) * 1000;
+  // Refresh 5 min before expiry so interactive sessions don't hit expired tokens
+  tokenExpiry = Date.now() + (data.expires_in - 300) * 1000;
   return cachedToken!;
 }
 

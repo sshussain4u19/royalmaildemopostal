@@ -132,8 +132,26 @@ async function selfServeRequest(
     body: JSON.stringify(payload),
   });
 
-  if (response.status === 401) {
-    console.warn(`[${label}] HTTP 401 — refreshing token and retrying`);
+  // Detect auth failure — either HTTP 401 or a body-level "unauthorized" error.
+  // Retry at most ONCE with a fresh token to avoid triggering Avalara's lockout
+  // ("incorrect authentication details too many times in a row").
+  let needsRetry = response.status === 401;
+
+  if (!needsRetry && response.ok) {
+    const raw = await response.json();
+    console.debug(`[${label}] raw response:`, JSON.stringify(raw).substring(0, 500));
+    const data = normalizeSelfServeResponse(raw);
+
+    // The API sometimes returns 201 even on auth failures — the error is inside the body.
+    if (data.systemError && data.errorDetail?.toLowerCase().includes('unauthorized')) {
+      needsRetry = true;
+    } else {
+      return data;
+    }
+  }
+
+  if (needsRetry) {
+    console.warn(`[${label}] auth failure — refreshing token and retrying once`);
     clearTokenCache();
     headers.Authorization = `Bearer ${await getAccessToken()}`;
     response = await fetch('/api/selfclassify', {
@@ -150,29 +168,7 @@ async function selfServeRequest(
 
   const raw = await response.json();
   console.debug(`[${label}] raw response:`, JSON.stringify(raw).substring(0, 500));
-  const data = normalizeSelfServeResponse(raw);
-
-  // The API returns 201 even on auth failures — the error is inside the body.
-  // Detect this, refresh token, and retry once.
-  if (data.systemError && data.errorDetail?.toLowerCase().includes('unauthorized')) {
-    console.warn(`[${label}] body-level auth error — refreshing token and retrying`);
-    clearTokenCache();
-    headers.Authorization = `Bearer ${await getAccessToken()}`;
-    const retry = await fetch('/api/selfclassify', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-    });
-    if (!retry.ok) {
-      const text = await retry.text();
-      throw new Error(`${label} retry failed (${retry.status}): ${text}`);
-    }
-    const retryRaw = await retry.json();
-    console.debug(`[${label}] retry response:`, JSON.stringify(retryRaw).substring(0, 500));
-    return normalizeSelfServeResponse(retryRaw);
-  }
-
-  return data;
+  return normalizeSelfServeResponse(raw);
 }
 
 export async function startSelfServeClassification(
