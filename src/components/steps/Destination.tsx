@@ -524,12 +524,27 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
         ? (countries.find(c => c.name === item.countryOfOrigin)?.code || 'GB')
         : 'GB';
 
+      const additionalItems = order.customsItems
+        .filter((_, i) => i !== activeItemIndexRef.current)
+        .filter(it => it.tariffCode && it.value > 0)
+        .map(it => ({
+          hsCode: it.tariffCode,
+          itemValue: it.value,
+          quantity: it.quantity,
+          itemWeight: it.weightGrams,
+          description: it.description,
+          countryOfOrigin: it.countryOfOrigin
+            ? (countries.find(c => c.name === it.countryOfOrigin)?.code || 'GB')
+            : 'GB',
+        }));
+
       console.debug('[DutyCalc] calling getDutyQuote:', {
         destinationCountry: destCountry.code,
         hsCode: item.tariffCode,
         itemValue: item.value,
         quantity: item.quantity,
         originCountry,
+        additionalItems: additionalItems.length,
       });
 
       const quote = await getDutyQuote({
@@ -541,6 +556,7 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
         description: item.description,
         countryOfOrigin: originCountry,
         currency: 'GBP',
+        additionalItems,
       });
 
       console.debug('[DutyCalc] quote result:', quote);

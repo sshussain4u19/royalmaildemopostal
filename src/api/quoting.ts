@@ -1,5 +1,14 @@
 import type { DutyQuote } from '../types';
 
+interface QuotingItemParams {
+  hsCode: string;
+  itemValue: number;
+  quantity: number;
+  itemWeight: number;
+  description?: string;
+  countryOfOrigin?: string;
+}
+
 interface QuotingParams {
   destinationCountry: string;
   destinationRegion?: string;
@@ -10,6 +19,7 @@ interface QuotingParams {
   description?: string;
   countryOfOrigin?: string;
   currency?: string;
+  additionalItems?: QuotingItemParams[];
 }
 
 const COMPANY_ID = 2764893;
@@ -44,24 +54,26 @@ function isLiquidItem(description: string): boolean {
   return LIQUID_KEYWORDS.some(kw => desc.includes(kw));
 }
 
-function buildClassificationParameters(params: QuotingParams): ClassParam[] {
+function buildClassificationParameters(
+  item: { hsCode: string; itemValue: number; itemWeight: number; description?: string; countryOfOrigin?: string },
+  currency: string,
+): ClassParam[] {
   const cp: ClassParam[] = [
-    { name: 'coo', value: params.countryOfOrigin || 'GB' },
-    { name: 'price', value: params.itemValue.toFixed(2), unit: params.currency || 'GBP' },
+    { name: 'coo', value: item.countryOfOrigin || 'GB' },
+    { name: 'price', value: item.itemValue.toFixed(2), unit: currency },
   ];
 
-  if (params.hsCode) {
-    cp.push({ name: 'hs_code', value: params.hsCode });
+  if (item.hsCode) {
+    cp.push({ name: 'hs_code', value: item.hsCode });
   }
 
-  if (params.itemWeight > 0) {
-    if (isLiquidItem(params.description || '')) {
-      // Approximate 1g ≈ 1ml for most liquids/beverages; send as litres
-      const litres = params.itemWeight / 1000;
+  if (item.itemWeight > 0) {
+    if (isLiquidItem(item.description || '')) {
+      const litres = item.itemWeight / 1000;
       cp.push({ name: 'volume', value: litres.toFixed(2), unit: 'l' });
-      console.debug('[Quoting] liquid detected — converted %dg to %sL volume', params.itemWeight, litres.toFixed(2));
+      console.debug('[Quoting] liquid detected — converted %dg to %sL volume', item.itemWeight, litres.toFixed(2));
     } else {
-      cp.push({ name: 'weight', value: (params.itemWeight / 1000).toFixed(2), unit: 'kg' });
+      cp.push({ name: 'weight', value: (item.itemWeight / 1000).toFixed(2), unit: 'kg' });
     }
   }
 
@@ -119,6 +131,28 @@ function mapQuoteResponse(data: any, currency: string): DutyQuote {
 export async function getDutyQuote(params: QuotingParams): Promise<DutyQuote> {
   const currency = params.currency || 'GBP';
 
+  const allItems: { hsCode: string; itemValue: number; quantity: number; itemWeight: number; description?: string; countryOfOrigin?: string }[] = [
+    {
+      hsCode: params.hsCode,
+      itemValue: params.itemValue,
+      quantity: params.quantity,
+      itemWeight: params.itemWeight,
+      description: params.description,
+      countryOfOrigin: params.countryOfOrigin,
+    },
+    ...(params.additionalItems || []),
+  ];
+
+  const lines = allItems.map((item, idx) => ({
+    lineNumber: idx + 1,
+    quantity: item.quantity,
+    item: {
+      itemCode: `ITEM-${idx + 1}`,
+      description: item.description || '',
+      classificationParameters: buildClassificationParameters(item, currency),
+    },
+  }));
+
   const request = {
     id: Math.random().toString(36).substring(2, 10),
     companyId: COMPANY_ID,
@@ -130,17 +164,7 @@ export async function getDutyQuote(params: QuotingParams): Promise<DutyQuote> {
       country: params.destinationCountry,
       region: params.destinationRegion || DEFAULT_REGIONS[params.destinationCountry] || 'XX',
     },
-    lines: [
-      {
-        lineNumber: 1,
-        quantity: params.quantity,
-        item: {
-          itemCode: 'ITEM-1',
-          description: params.description || '',
-          classificationParameters: buildClassificationParameters(params),
-        },
-      },
-    ],
+    lines,
     type: 'QUOTE_ENHANCED10',
     shipmentType: 'postal',
   };
