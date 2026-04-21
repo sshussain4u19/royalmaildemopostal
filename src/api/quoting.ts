@@ -120,7 +120,7 @@ export async function getDutyQuote(params: QuotingParams): Promise<DutyQuote> {
   const currency = params.currency || 'GBP';
 
   const request = {
-    id: crypto.randomUUID().slice(0, 8),
+    id: Math.random().toString(36).substring(2, 10),
     companyId: COMPANY_ID,
     currency,
     shipFrom: {
@@ -130,7 +130,6 @@ export async function getDutyQuote(params: QuotingParams): Promise<DutyQuote> {
       country: params.destinationCountry,
       region: params.destinationRegion || DEFAULT_REGIONS[params.destinationCountry] || 'XX',
     },
-    "shipmentType": "postal",
     lines: [
       {
         lineNumber: 1,
@@ -143,6 +142,7 @@ export async function getDutyQuote(params: QuotingParams): Promise<DutyQuote> {
       },
     ],
     type: 'QUOTE_ENHANCED10',
+    shipmentType: 'postal',
   };
 
   const response = await fetch('/api/quote', {

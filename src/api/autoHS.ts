@@ -1,5 +1,5 @@
 import type { HSCodeResult } from '../types';
-import { getAccessToken, clearTokenCache } from './auth';
+import { getAccessToken, clearTokenCache, markAuthFailure } from './auth';
 
 interface ClassifyRequestItem {
   product_title: string;
@@ -62,7 +62,12 @@ export async function lookupAutoHS(
   if (response.status === 401) {
     console.warn('[AutoHS] 401 — refreshing token and retrying');
     clearTokenCache();
-    headers.Authorization = `Bearer ${await getAccessToken()}`;
+    try {
+      headers.Authorization = `Bearer ${await getAccessToken()}`;
+    } catch {
+      markAuthFailure();
+      throw new Error('AutoHS: unable to refresh authentication token. Please wait and try again.');
+    }
     response = await fetch(
       '/api/classify?depth=full&api_version=v1&prediction_mode=standard',
       { method: 'POST', headers, body: JSON.stringify([requestItem]) }

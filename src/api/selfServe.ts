@@ -1,5 +1,5 @@
 import type { SelfServeResponse, SelfServeInteraction } from '../types';
-import { getAccessToken, clearTokenCache } from './auth';
+import { getAccessToken, clearTokenCache, markAuthFailure } from './auth';
 
 const AVALARA_VERSION = '1.0';
 const DEFAULT_ORIGIN = 'GB';
@@ -126,39 +126,24 @@ async function selfServeRequest(
   payload: Record<string, unknown>,
   label: string,
 ): Promise<SelfServeResponse> {
-  let response = await fetch('/api/selfclassify', {
+  const doFetch = () => fetch('/api/selfclassify', {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
   });
 
-  // Detect auth failure — either HTTP 401 or a body-level "unauthorized" error.
-  // Retry at most ONCE with a fresh token to avoid triggering Avalara's lockout
-  // ("incorrect authentication details too many times in a row").
-  let needsRetry = response.status === 401;
+  let response = await doFetch();
 
-  if (!needsRetry && response.ok) {
-    const raw = await response.json();
-    console.debug(`[${label}] raw response:`, JSON.stringify(raw).substring(0, 500));
-    const data = normalizeSelfServeResponse(raw);
-
-    // The API sometimes returns 201 even on auth failures — the error is inside the body.
-    if (data.systemError && data.errorDetail?.toLowerCase().includes('unauthorized')) {
-      needsRetry = true;
-    } else {
-      return data;
-    }
-  }
-
-  if (needsRetry) {
-    console.warn(`[${label}] auth failure — refreshing token and retrying once`);
+  // HTTP 401: get a fresh token and retry once
+  if (response.status === 401) {
+    console.warn(`[${label}] HTTP 401 — refreshing token and retrying`);
     clearTokenCache();
-    headers.Authorization = `Bearer ${await getAccessToken()}`;
-    response = await fetch('/api/selfclassify', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-    });
+    try {
+      headers.Authorization = `Bearer ${await getAccessToken()}`;
+    } catch {
+      throw new Error(`${label} failed: unable to refresh token. Please wait and try again.`);
+    }
+    response = await doFetch();
   }
 
   if (!response.ok) {
@@ -168,7 +153,44 @@ async function selfServeRequest(
 
   const raw = await response.json();
   console.debug(`[${label}] raw response:`, JSON.stringify(raw).substring(0, 500));
-  return normalizeSelfServeResponse(raw);
+  let data = normalizeSelfServeResponse(raw);
+
+  // The API sometimes returns 201 with a body-level auth error even though
+  // the token is valid (transient issue). Retry up to 2 times:
+  //   1st retry: same token (handles transient glitches without hitting auth endpoint)
+  //   2nd retry: fresh token  (handles genuinely expired token)
+  if (data.systemError && data.errorDetail?.toLowerCase().includes('unauthorized')) {
+    console.warn(`[${label}] body-level auth error — retrying with same token`);
+    const sameTokenRetry = await doFetch();
+    if (sameTokenRetry.ok) {
+      const r1 = normalizeSelfServeResponse(await sameTokenRetry.json());
+      if (!(r1.systemError && r1.errorDetail?.toLowerCase().includes('unauthorized'))) {
+        return r1;
+      }
+      data = r1;
+    }
+
+    console.warn(`[${label}] same-token retry failed — refreshing token`);
+    clearTokenCache();
+    try {
+      headers.Authorization = `Bearer ${await getAccessToken()}`;
+    } catch {
+      markAuthFailure();
+      return data;
+    }
+    const freshRetry = await doFetch();
+    if (!freshRetry.ok) {
+      markAuthFailure();
+      return data;
+    }
+    const r2 = normalizeSelfServeResponse(await freshRetry.json());
+    if (r2.systemError && r2.errorDetail?.toLowerCase().includes('unauthorized')) {
+      markAuthFailure();
+    }
+    return r2;
+  }
+
+  return data;
 }
 
 export async function startSelfServeClassification(

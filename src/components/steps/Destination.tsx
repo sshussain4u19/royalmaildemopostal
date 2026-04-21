@@ -136,7 +136,9 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
     setCountryWarnings(warnings);
   }, [hsResults, hsConfidence, order.destination, order.customsItems]);
 
-  const currentItem = order.customsItems[0] || {
+  const [activeItemIndex, setActiveItemIndex] = useState(0);
+
+  const emptyItem: CustomsItem = {
     description: '',
     tariffCode: '',
     countryOfOrigin: '',
@@ -146,14 +148,69 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
     value: 0,
   };
 
+  const currentItem = order.customsItems[activeItemIndex] || emptyItem;
+
   // Refs to avoid stale closures in debounced callbacks
   const currentItemRef = useRef(currentItem);
   currentItemRef.current = currentItem;
+  const activeItemIndexRef = useRef(activeItemIndex);
+  activeItemIndexRef.current = activeItemIndex;
 
   const updateItem = useCallback((updates: Partial<CustomsItem>) => {
-    const newItem = { ...currentItemRef.current, ...updates };
-    onUpdate({ customsItems: [newItem] });
-  }, [onUpdate]);
+    const idx = activeItemIndexRef.current;
+    const items = [...order.customsItems];
+    items[idx] = { ...(items[idx] || emptyItem), ...updates };
+    onUpdate({ customsItems: items });
+  }, [onUpdate, order.customsItems]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleAddItem = () => {
+    const items = [...order.customsItems, { ...emptyItem }];
+    onUpdate({ customsItems: items });
+    setActiveItemIndex(items.length - 1);
+    resetSelfServe();
+    setHsResults([]);
+    setHsConfidence(null);
+    setHsError(null);
+    setItemWarnings([]);
+    setCountryWarnings([]);
+    setDutyResult(null);
+  };
+
+  const handleRemoveItem = (idx: number) => {
+    if (order.customsItems.length <= 1) return;
+    const items = order.customsItems.filter((_, i) => i !== idx);
+    onUpdate({ customsItems: items });
+    if (activeItemIndex >= items.length) {
+      setActiveItemIndex(items.length - 1);
+    } else if (idx < activeItemIndex) {
+      setActiveItemIndex(activeItemIndex - 1);
+    }
+    if (idx === activeItemIndex) {
+      resetSelfServe();
+      setHsResults([]);
+      setHsConfidence(null);
+      setItemWarnings([]);
+      setCountryWarnings([]);
+      setDutyResult(null);
+    }
+  };
+
+  const handleSwitchItem = (idx: number) => {
+    if (idx === activeItemIndex) return;
+    setActiveItemIndex(idx);
+    resetSelfServe();
+    setDutyResult(null);
+    const item = order.customsItems[idx];
+    if (item?.tariffCode) {
+      setHsResults([{ code: item.tariffCode, description: item.description || `HS ${item.tariffCode}`, confidence: 1 }]);
+      setHsConfidence('high');
+    } else {
+      setHsResults([]);
+      setHsConfidence(null);
+    }
+    setHsError(null);
+    setItemWarnings(item ? checkItemAgainstRules(item.description) : []);
+  };
 
   // Keep refs to latest callbacks for use in async/timeout closures
   const updateItemRef = useRef(updateItem);
@@ -561,8 +618,10 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
     setAddrValidation(null);
   };
 
-  const totalWeight = currentItem.quantity * currentItem.weightGrams;
-  const totalValue = currentItem.quantity * currentItem.value;
+  const itemWeight = currentItem.quantity * currentItem.weightGrams;
+  const itemValue = currentItem.quantity * currentItem.value;
+  const totalWeight = order.customsItems.reduce((sum, it) => sum + it.quantity * it.weightGrams, 0);
+  const totalValue = order.customsItems.reduce((sum, it) => sum + it.quantity * it.value, 0);
 
   const canContinue =
     order.address.recipientName &&
@@ -852,8 +911,35 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
           </button>
         </div>
 
-        {/* Item details */}
-        <h3 className="font-bold text-rm-dark mb-4">Item 1</h3>
+        {/* Item tabs */}
+        <div className="flex items-center gap-2 mb-4 flex-wrap">
+          {order.customsItems.map((item, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => handleSwitchItem(idx)}
+              className={`relative px-4 py-1.5 rounded-full text-sm font-semibold transition-colors ${
+                idx === activeItemIndex
+                  ? 'bg-rm-green text-white'
+                  : 'bg-gray-100 text-rm-dark hover:bg-gray-200'
+              }`}
+            >
+              Item {idx + 1}
+              {item.description && idx !== activeItemIndex && (
+                <span className="ml-1 text-xs opacity-70">({item.description.substring(0, 12)}{item.description.length > 12 ? '...' : ''})</span>
+              )}
+              {order.customsItems.length > 1 && idx === activeItemIndex && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); handleRemoveItem(idx); }}
+                  className="ml-2 w-4 h-4 rounded-full bg-white/30 text-white inline-flex items-center justify-center text-xs hover:bg-white/50"
+                >
+                  ×
+                </button>
+              )}
+            </button>
+          ))}
+        </div>
 
         {/* Item description with AutoHS */}
         <div className="mb-4">
@@ -1447,7 +1533,7 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
         <div className="ml-[176px] mb-4">
           <p className="text-sm text-rm-green font-semibold">
             {currentItem.quantity} x {currentItem.weightGrams}g ={' '}
-            <span className="font-bold">{totalWeight}g</span>
+            <span className="font-bold">{itemWeight}g</span>
           </p>
         </div>
 
@@ -1471,14 +1557,14 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
         <div className="ml-[176px] mb-4">
           <p className="text-sm text-rm-green font-semibold">
             {currentItem.quantity} x £{currentItem.value.toFixed(2)} ={' '}
-            <span className="font-bold">£{totalValue.toFixed(2)}</span>
+            <span className="font-bold">£{itemValue.toFixed(2)}</span>
           </p>
         </div>
 
         {/* Totals */}
         <div className="flex items-center gap-8 mt-4 pt-4 border-t border-rm-border">
           <div>
-            <p className="text-sm text-rm-blue font-semibold">Total weight</p>
+            <p className="text-sm text-rm-blue font-semibold">Total weight ({order.customsItems.length} item{order.customsItems.length > 1 ? 's' : ''})</p>
             <p className="text-sm font-bold text-rm-green">
               {totalWeight}g / {order.weightGrams || totalWeight}g
             </p>
@@ -1489,6 +1575,7 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
           </div>
           <button
             type="button"
+            onClick={handleAddItem}
             className="ml-auto border-2 border-rm-dark text-rm-dark font-bold px-4 py-2 rounded text-sm hover:bg-gray-50 transition-colors"
           >
             Add another Item

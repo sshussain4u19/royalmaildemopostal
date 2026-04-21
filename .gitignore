@@ -20,6 +20,11 @@ dist-ssr
 .env.local
 .env.production
 
+# EB deployment artifacts
+eb-bundle/
+*.zip
+.elasticbeanstalk/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
