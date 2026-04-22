@@ -26,7 +26,8 @@ const CONFIDENCE_MAP: Record<string, number> = {
 export async function lookupAutoHS(
   description: string,
   destinationCountryCode?: string,
-  price?: string
+  price?: string,
+  signal?: AbortSignal
 ): Promise<{
   results: HSCodeResult[];
   needsSelfServe: boolean;
@@ -56,6 +57,7 @@ export async function lookupAutoHS(
       method: 'POST',
       headers,
       body: JSON.stringify([requestItem]),
+      signal,
     }
   );
 
@@ -70,7 +72,7 @@ export async function lookupAutoHS(
     }
     response = await fetch(
       '/api/classify?depth=full&api_version=v1&prediction_mode=standard',
-      { method: 'POST', headers, body: JSON.stringify([requestItem]) }
+      { method: 'POST', headers, body: JSON.stringify([requestItem]), signal }
     );
   }
 

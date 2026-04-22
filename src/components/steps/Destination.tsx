@@ -75,6 +75,9 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
   const [addrValidationError, setAddrValidationError] = useState<string | null>(null);
 
   const descriptionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Tracks the in-flight AutoHS classify request so we can abort it if the
+  // user keeps typing before the response comes back.
+  const hsAbortRef = useRef<AbortController | null>(null);
   const categoryDropdownRef = useRef<HTMLDivElement>(null);
   const originDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -89,6 +92,20 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Abort any pending AutoHS classify call on unmount.
+  useEffect(() => {
+    return () => {
+      if (descriptionTimeoutRef.current) {
+        clearTimeout(descriptionTimeoutRef.current);
+        descriptionTimeoutRef.current = null;
+      }
+      if (hsAbortRef.current) {
+        hsAbortRef.current.abort();
+        hsAbortRef.current = null;
+      }
+    };
   }, []);
 
   // Auto-fill default address when destination country is set and address is empty
@@ -415,27 +432,45 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
   const handleDescriptionChange = (description: string) => {
     updateItem({ description });
 
+    // Cancel any pending debounce AND any in-flight classify request so a
+    // stale response can't clobber the UI after the user keeps typing.
     if (descriptionTimeoutRef.current) {
       clearTimeout(descriptionTimeoutRef.current);
+      descriptionTimeoutRef.current = null;
+    }
+    if (hsAbortRef.current) {
+      hsAbortRef.current.abort();
+      hsAbortRef.current = null;
     }
 
     setHsResults([]);
     setHsConfidence(null);
     setHsError(null);
+    setHsLoading(false);
     resetSelfServe();
 
     setItemWarnings(checkItemAgainstRules(description));
 
     if (description.trim().length < 3) return;
 
+    // Wait until the user pauses typing before firing classification,
+    // so we don't spam the AutoHS API on every keystroke.
     descriptionTimeoutRef.current = setTimeout(async () => {
+      const controller = new AbortController();
+      hsAbortRef.current = controller;
+
       setHsLoading(true);
       setHsError(null);
       try {
         const destCountry = countries.find(c => c.name === order.destination);
         const item = currentItemRef.current;
         const priceStr = item.value > 0 ? `$${item.value.toFixed(2)}` : undefined;
-        const result = await lookupAutoHS(description, destCountry?.code, priceStr);
+        const result = await lookupAutoHS(description, destCountry?.code, priceStr, controller.signal);
+
+        // If a newer keystroke aborted/replaced this request while it was in
+        // flight, ignore the stale response.
+        if (controller.signal.aborted || hsAbortRef.current !== controller) return;
+
         setHsResults(result.results);
 
         if (!result.needsSelfServe && result.results.length > 0) {
@@ -457,12 +492,19 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
           }
         }
       } catch (err) {
+        // Aborts are expected when the user keeps typing — swallow them.
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
         setHsConfidence(null);
         setHsError(err instanceof Error ? err.message : 'Classification failed');
       } finally {
-        setHsLoading(false);
+        if (hsAbortRef.current === controller) {
+          hsAbortRef.current = null;
+          setHsLoading(false);
+        }
       }
-    }, 600);
+    }, 1200);
   };
 
   const handleSelectHsResult = (result: HSCodeResult) => {
