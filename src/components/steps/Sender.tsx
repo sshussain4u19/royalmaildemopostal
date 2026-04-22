@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import type { OrderState } from '../../types';
+import DpsPartyCheck, { type DpsCheckAggregate } from '../DpsPartyCheck';
 
 interface SenderProps {
   order: OrderState;
@@ -14,12 +16,30 @@ export default function Sender({ order, onUpdate, onPrev, onSubmit }: SenderProp
     });
   };
 
+  const [senderDps, setSenderDps] = useState<DpsCheckAggregate | null>(null);
+  const [ackManualReview, setAckManualReview] = useState(false);
+
+  const senderAddressText = [
+    order.sender.addressLine1,
+    order.sender.addressLine2,
+    order.sender.townCity,
+    order.sender.county,
+    order.sender.postcode,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const dpsBlocks = senderDps?.status === 'failed';
+  const dpsRequiresAck = senderDps?.status === 'manual_review' && !ackManualReview;
+
   const canSubmit =
-    order.sender.name &&
-    order.sender.addressLine1 &&
-    order.sender.townCity &&
-    order.sender.postcode &&
-    order.sender.email;
+    !!order.sender.name &&
+    !!order.sender.addressLine1 &&
+    !!order.sender.townCity &&
+    !!order.sender.postcode &&
+    !!order.sender.email &&
+    !dpsBlocks &&
+    !dpsRequiresAck;
 
   return (
     <div>
@@ -149,6 +169,44 @@ export default function Sender({ order, onUpdate, onPrev, onSubmit }: SenderProp
           </div>
         </div>
       </div>
+
+      <DpsPartyCheck
+        label="Sender screening (denied party lists)"
+        parties={[
+          {
+            name: order.sender.name,
+            companyName: order.sender.companyName,
+            country: 'GB',
+            address: senderAddressText,
+            partyType: 'sender',
+          },
+        ]}
+        onStatusChange={(agg) => {
+          setSenderDps(agg);
+          if (agg?.status !== 'manual_review') setAckManualReview(false);
+        }}
+      />
+
+      {senderDps?.status === 'manual_review' && (
+        <label className="mt-3 flex items-start gap-2 text-sm bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={ackManualReview}
+            onChange={(e) => setAckManualReview(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span className="text-amber-900">
+            This sender has a potential match on a denied-party list. I have reviewed
+            the matches above and accept responsibility to proceed.
+          </span>
+        </label>
+      )}
+
+      {senderDps?.status === 'failed' && (
+        <div className="mt-3 text-sm bg-red-50 border border-red-300 rounded-lg px-4 py-3 text-red-900 font-semibold">
+          Sender is a high-confidence match on a denied-party list. Shipment is blocked.
+        </div>
+      )}
 
       {/* Navigation */}
       <div className="flex items-center justify-between mt-6">

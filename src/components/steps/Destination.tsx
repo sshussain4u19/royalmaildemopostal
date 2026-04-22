@@ -6,6 +6,7 @@ import type {
 } from '../../types';
 import { countries, customsCategories } from '../../data/countries';
 import { lookupAutoHS } from '../../api/autoHS';
+import DpsPartyCheck, { type DpsCheckAggregate } from '../DpsPartyCheck';
 import { startSelfServeClassification, continueSelfServeClassification, getImportSchedule } from '../../api/selfServe';
 import { getDutyQuote } from '../../api/quoting';
 import { checkItemAgainstRules, type ItemCheckResult } from '../../data/prohibitedItems';
@@ -73,6 +74,10 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
   const [addrValidating, setAddrValidating] = useState(false);
   const [addrValidation, setAddrValidation] = useState<AddressValidationResult | null>(null);
   const [addrValidationError, setAddrValidationError] = useState<string | null>(null);
+
+  // Denied Party Screening (recipient only — sender is screened on the Sender step).
+  const [recipientDps, setRecipientDps] = useState<DpsCheckAggregate | null>(null);
+  const [ackRecipientManualReview, setAckRecipientManualReview] = useState(false);
 
   const descriptionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Tracks the in-flight AutoHS classify request so we can abort it if the
@@ -531,6 +536,20 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
   const handleConfirmAndCalculate = async () => {
     setDutyError(null);
     setDutyResult(null);
+
+    if (recipientDps?.status === 'failed') {
+      setDutyError(
+        'Recipient is on a denied-party list — shipment is blocked. Review the screening panel above.'
+      );
+      return;
+    }
+    if (recipientDps?.status === 'manual_review' && !ackRecipientManualReview) {
+      setDutyError(
+        'Recipient has a potential denied-party match. Please review and acknowledge the screening panel above before proceeding.'
+      );
+      return;
+    }
+
     const item = currentItemRef.current;
 
     console.debug('[DutyCalc] triggered with item:', {
@@ -681,14 +700,19 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
   const totalWeight = order.customsItems.reduce((sum, it) => sum + it.quantity * it.weightGrams, 0);
   const totalValue = order.customsItems.reduce((sum, it) => sum + it.quantity * it.value, 0);
 
+  const dpsBlocks = recipientDps?.status === 'failed';
+  const dpsRequiresAck = recipientDps?.status === 'manual_review' && !ackRecipientManualReview;
+
   const canContinue =
-    order.address.recipientName &&
-    order.address.addressLine1 &&
-    order.address.townCity &&
-    order.customsCategory &&
-    currentItem.description &&
-    currentItem.tariffCode &&
-    currentItem.value > 0;
+    !!order.address.recipientName &&
+    !!order.address.addressLine1 &&
+    !!order.address.townCity &&
+    !!order.customsCategory &&
+    !!currentItem.description &&
+    !!currentItem.tariffCode &&
+    currentItem.value > 0 &&
+    !dpsBlocks &&
+    !dpsRequiresAck;
 
   const handleOpenSelfServe = () => {
     resetSelfServe();
@@ -906,6 +930,55 @@ export default function Destination({ order, onUpdate, onNext, onPrev, onDutyQuo
           </div>
         )}
       </div>
+
+      <DpsPartyCheck
+        label="Recipient screening (denied party lists)"
+        parties={[
+          {
+            name: order.address.recipientName,
+            companyName: order.address.companyName,
+            country: countries.find((c) => c.name === order.destination)?.code,
+            address: [
+              order.address.addressLine1,
+              order.address.addressLine2,
+              order.address.townCity,
+              order.address.county,
+              order.address.postcode,
+            ]
+              .filter(Boolean)
+              .join(', '),
+            partyType: 'recipient',
+          },
+        ]}
+        onStatusChange={(agg) => {
+          setRecipientDps(agg);
+          if (agg?.status !== 'manual_review') setAckRecipientManualReview(false);
+        }}
+      />
+
+      {recipientDps?.status === 'manual_review' && (
+        <label className="mt-3 mb-6 flex items-start gap-2 text-sm bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={ackRecipientManualReview}
+            onChange={(e) => setAckRecipientManualReview(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span className="text-amber-900">
+            This recipient has a potential match on a denied-party list. I have reviewed
+            the matches above and accept responsibility to proceed with shipping.
+          </span>
+        </label>
+      )}
+
+      {recipientDps?.status === 'failed' && (
+        <div className="mt-3 mb-6 text-sm bg-red-50 border border-red-300 rounded-lg px-4 py-3 text-red-900 font-semibold">
+          Recipient is a high-confidence match on a denied-party list. Shipment is blocked —
+          expand the screening panel above to see the matched listing(s).
+        </div>
+      )}
+
+      {(!recipientDps || recipientDps.status === 'passed') && <div className="mb-6" />}
 
       {/* Customs Declaration */}
       <div className="bg-white border border-rm-border rounded-lg p-6">

@@ -20,6 +20,9 @@ const UPSTREAM = {
   selfclassify: { base: 'https://api.sbx.avalara.com',               path: '/hscodeselfclassify/classification' },
   schedule:     { base: 'https://api.sbx.avalara.com',               path: '/hscodeselfclassify/tradedata/importschedule' },
   quote:        { base: 'https://quoting-sbx.xbo.avalara.com',       path: '/api/v2/companies/quotes/create' },
+  // Denied Party Screening (deployed separately as a Python/FastAPI service
+  // on its own EB environment). Override DPS_BASE_URL per deploy.
+  dps:          { base: process.env.DPS_BASE_URL || 'http://localhost:8000' },
 };
 
 // ── OAuth token (credentials injected server-side) ──────────────────
@@ -176,6 +179,49 @@ app.post('/api/address/resolve', async (req, res) => {
     res.status(502).json({ error: 'Address validation request failed' });
   }
 });
+
+// ── Denied Party Screening (DPS) ────────────────────────────────────
+// Thin passthrough to the standalone FastAPI DPS service. The API key,
+// if configured, is injected here so the browser never sees it.
+async function dpsProxy(req, res, { method, upstreamPath, forwardBody }) {
+  const base = UPSTREAM.dps.base;
+  if (!base) {
+    return res.status(503).json({ error: 'DPS_BASE_URL is not configured' });
+  }
+  const url = `${base}${upstreamPath}`;
+  const headers = { Accept: 'application/json' };
+  if (forwardBody) headers['Content-Type'] = 'application/json';
+  if (process.env.DPS_API_KEY) headers['X-API-Key'] = process.env.DPS_API_KEY;
+
+  try {
+    const resp = await fetch(url, {
+      method,
+      headers,
+      body: forwardBody ? JSON.stringify(req.body) : undefined,
+    });
+    const data = await resp.text();
+    console.log(`[DPS proxy] ${method} ${upstreamPath} ← status:`, resp.status);
+    res.status(resp.status)
+      .set('Content-Type', resp.headers.get('content-type') || 'application/json')
+      .send(data);
+  } catch (err) {
+    console.error(`[DPS proxy] ${method} ${upstreamPath} error:`, err);
+    res.status(502).json({ error: 'DPS request failed' });
+  }
+}
+
+app.post('/api/dps/check-party', (req, res) =>
+  dpsProxy(req, res, { method: 'POST', upstreamPath: '/v1/check-party', forwardBody: true })
+);
+app.post('/api/dps/check-batch', (req, res) =>
+  dpsProxy(req, res, { method: 'POST', upstreamPath: '/v1/check-batch', forwardBody: true })
+);
+app.get('/api/dps/lists', (req, res) =>
+  dpsProxy(req, res, { method: 'GET', upstreamPath: '/v1/lists', forwardBody: false })
+);
+app.get('/api/dps/health', (req, res) =>
+  dpsProxy(req, res, { method: 'GET', upstreamPath: '/health', forwardBody: false })
+);
 
 // ── Serve static frontend build ─────────────────────────────────────
 app.use(express.static(join(__dirname, 'dist')));
